@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>badlycoded</title>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "spessasynth_lib": "https://cdn.jsdelivr.net/npm/spessasynth_lib@latest/dist/index.js",
+        "spessasynth_core": "https://cdn.jsdelivr.net/npm/spessasynth_core@latest/dist/index.js"
+      }
+    }
+  </script>
+
+  <style>
+    :root {
+      --bg: #0b0c14;
+      --bar: #151826;
+      --border: #2a304a;
+      --text: #eef1ff;
+      --muted: #9aa3c7;
+      --accent: #7c5cff;
+      --glow: #2ee6a6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      height: 100vh;
+      display: grid;
+      grid-template-rows: auto 1fr;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      overflow: hidden;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 16px;
+      background: var(--bar);
+      border-bottom: 1px solid var(--border);
+    }
+    .title { font-weight: 700; margin-right: 4px; }
+    button, label.btn {
+      background: #1e2338;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 13px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover, label.btn:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent); border-color: var(--accent); font-weight: 600; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    input[type="file"] { display: none; }
+    .transport {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+      min-width: 240px;
+    }
+    #seekBar { flex: 1; accent-color: var(--glow); cursor: pointer; }
+    .time, #status {
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .time { min-width: 84px; text-align: right; }
+
+    #stage {
+      position: relative;
+      overflow: hidden;
+      background:
+        radial-gradient(ellipse at 50% 8%, rgba(124,92,255,0.24), transparent 55%),
+        radial-gradient(ellipse at 20% 18%, rgba(46,230,166,0.12), transparent 45%),
+        radial-gradient(ellipse at 80% 18%, rgba(255,92,168,0.12), transparent 45%),
+        linear-gradient(to bottom, #090b13 0%, #111528 66%, #1f1a2f 68%, #090a10 100%);
+      user-select: none;
+    }
+    #stageFloor {
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      height: 33%;
+      background: linear-gradient(to bottom, rgba(255,255,255,0.07), rgba(0,0,0,0.6));
+      border-top: 1px solid rgba(255,255,255,0.12);
+      pointer-events: none;
+    }
+    #emptyMsg {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      color: var(--muted);
+      font-size: 15px;
+      pointer-events: none;
+    }
+    .performer {
+      position: absolute;
+      transform: translate(-50%, -100%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      pointer-events: none;
+    }
+    .sprite {
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      transform-origin: bottom center;
+      will-change: transform;
+      filter: drop-shadow(0 10px 14px rgba(0,0,0,0.65));
+    }
+    .sprite img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    .shadow {
+      width: 74%;
+      height: 14px;
+      margin-top: -6px;
+      border-radius: 50%;
+      background: radial-gradient(ellipse, rgba(0,0,0,0.7), transparent 72%);
+      transform-origin: center;
+    }
+    .label {
+      margin-top: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: rgba(10,12,20,0.78);
+      border: 1px solid rgba(255,255,255,0.12);
+      font-size: 11px;
+      color: var(--text);
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="title">badlycoded</span>
+    <label class="btn">
+      Load .MID
+      <input id="midiInput" type="file" accept=".mid,.midi" />
+    </label>
+    <div class="transport">
+      <button id="playBtn" class="primary" disabled>Play</button>
+      <button id="stopBtn" disabled>Stop</button>
+      <input id="seekBar" type="range" min="0" max="1" value="0" step="0.01" disabled />
+      <span class="time" id="timeLabel">0:00 / 0:00</span>
+    </div>
+    <span id="status">Loading SoundFont…</span>
+  </header>
+
+  <div id="stage">
+    <div id="stageFloor"></div>
+    <div id="emptyMsg">Load a .mid file to put the band on stage</div>
+  </div>
+
+  <script type="module">
+    import { WorkletSynthesizer } from "spessasynth_lib";
+
+    // ====== CONFIG ======
+    const SOUNDFONT_FILE = "./microsoft_gm_3.sf2";
+    const WORKLET_FILE   = "./spessasynth_processor.min.js";
+
+    const DEFAULT_SPRITE = "./sprites/buggin.jpeg";
+    const PROGRAM_SPRITES = {
+      66: "./sprites/tsax.jpeg", // Tenor Sax
+      81: "./sprites/saw.png"    // Lead 2 (sawtooth)
+    };
+
+    const GM_NAMES = [
+      "Acoustic Grand Piano","Bright Acoustic Piano","Electric Grand Piano","Honky-tonk Piano","Electric Piano 1","Electric Piano 2","Harpsichord","Clavi",
+      "Celesta","Glockenspiel","Music Box","Vibraphone","Marimba","Xylophone","Tubular Bells","Dulcimer",
+      "Drawbar Organ","Percussive Organ","Rock Organ","Church Organ","Reed Organ","Accordion","Harmonica","Tango Accordion",
+      "Nylon Guitar","Steel Guitar","Jazz Guitar","Clean Guitar","Muted Guitar","Overdriven Guitar","Distortion Guitar","Guitar Harmonics",
+      "Acoustic Bass","Finger Bass","Pick Bass","Fretless Bass","Slap Bass 1","Slap Bass 2","Synth Bass 1","Synth Bass 2",
+      "Violin","Viola","Cello","Contrabass","Tremolo Strings","Pizzicato Strings","Orchestral Harp","Timpani",
+      "String Ensemble 1","String Ensemble 2","Synth Strings 1","Synth Strings 2","Choir Aahs","Voice Oohs","Synth Voice","Orchestra Hit",
+      "Trumpet","Trombone","Tuba","Muted Trumpet","French Horn","Brass Section","Synth Brass 1","Synth Brass 2",
+      "Soprano Sax","Alto Sax","Tenor Sax","Baritone Sax","Oboe","English Horn","Bassoon","Clarinet",
+      "Piccolo","Flute","Recorder","Pan Flute","Blown Bottle","Shakuhachi","Whistle","Ocarina",
+      "Square Lead","Sawtooth Lead","Calliope Lead","Chiff Lead","Charang Lead","Voice Lead","Fifths Lead","Bass + Lead",
+      "New Age Pad","Warm Pad","Polysynth Pad","Choir Pad","Bowed Pad","Metallic Pad","Halo Pad","Sweep Pad",
+      "Rain FX","Soundtrack FX","Crystal FX","Atmosphere FX","Brightness FX","Goblins FX","Echoes FX","Sci-Fi FX",
+      "Sitar","Banjo","Shamisen","Koto","Kalimba","Bagpipe","Fiddle","Shanai",
+      "Tinkle Bell","Agogo","Steel Drums","Woodblock","Taiko Drum","Melodic Tom","Synth Drum","Reverse Cymbal",
+      "Guitar Fret Noise","Breath Noise","Seashore","Bird Tweet","Telephone Ring","Helicopter","Applause","Gunshot"
+    ];
+
+    function spriteInfoFor(program, isDrum) {
+      if (isDrum) return { file: DEFAULT_SPRITE, name: "Drums" };
+      return {
+        file: PROGRAM_SPRITES[program] || DEFAULT_SPRITE,
+        name: GM_NAMES[program] || `Program ${program}`
+      };
+    }
+
+    // ====== STANDARD MIDI PARSER ======
+    function parseMIDI(buffer) {
+      const view = new DataView(buffer);
+      let pos = 0;
+      const readStr = (n) => {
+        let s = "";
+        for (let i = 0; i < n; i++) s += String.fromCharCode(view.getUint8(pos++));
+        return s;
+      };
+      const readVLQ = () => {
+        let v = 0;
+        while (pos < view.byteLength) {
+          const b = view.getUint8(pos++);
+          v = (v << 7) | (b & 0x7f);
+          if ((b & 0x80) === 0) break;
+        }
+        return v;
+      };
+
+      if (readStr(4) !== "MThd") throw new Error("Not a valid MIDI file");
+      const hLen = view.getUint32(pos); pos += 4;
+      pos += 2;
+      const nTrk = view.getUint16(pos); pos += 2;
+      const division = view.getUint16(pos); pos += 2;
+      if (hLen > 6) pos += hLen - 6;
+
+      const tempos = [{ tick: 0, usPerBeat: 500000 }];
+      const raw = [];
+
+      for (let t = 0; t < nTrk; t++) {
+        if (pos + 8 > view.byteLength) break;
+        const id = readStr(4);
+        const len = view.getUint32(pos); pos += 4;
+        const end = pos + len;
+        if (id !== "MTrk") { pos = end; continue; }
+
+        let tick = 0;
+        let run = 0;
+        while (pos < end) {
+          tick += readVLQ();
+          let st = view.getUint8(pos);
+          if (st < 0x80) {
+            st = run;
+          } else {
+            pos++;
+            run = st < 0xf0 ? st : 0;
+          }
+
+          if (st === 0xff) {
+            const mt = view.getUint8(pos++);
+            const ml = readVLQ();
+            if (mt === 0x51 && ml === 3) {
+              const us = (view.getUint8(pos) << 16) | (view.getUint8(pos + 1) << 8) | view.getUint8(pos + 2);
+              tempos.push({ tick, usPerBeat: us });
+            }
+            pos += ml;
+            if (mt === 0x2f) break;
+          } else if (st === 0xf0 || st === 0xf7) {
+            const sl = readVLQ();
+            const bytes = new Uint8Array(sl + (st === 0xf0 ? 1 : 0));
+            let offset = 0;
+            if (st === 0xf0) bytes[offset++] = 0xf0;
+            for (let i = 0; i < sl; i++) bytes[offset++] = view.getUint8(pos + i);
+            raw.push({ tick, type: "sysex", bytes });
+            pos += sl;
+          } else {
+            const type = st & 0xf0;
+            const ch = st & 0x0f;
+            const d1 = view.getUint8(pos++);
+            const d2 = (type === 0xc0 || type === 0xd0) ? 0 : view.getUint8(pos++);
+
+            if (type === 0x90 && d2 > 0) raw.push({ tick, ch, type: "noteOn", note: d1, vel: d2 });
+            else if (type === 0x80 || (type === 0x90 && d2 === 0)) raw.push({ tick, ch, type: "noteOff", note: d1 });
+            else if (type === 0xb0) raw.push({ tick, ch, type: "cc", cc: d1, val: d2 });
+            else if (type === 0xc0) raw.push({ tick, ch, type: "program", program: d1 });
+            else if (type === 0xe0) raw.push({ tick, ch, type: "pitch", lsb: d1, msb: d2 });
+            else if (type === 0xd0) raw.push({ tick, ch, type: "raw", bytes: [st, d1] });
+            else if (type === 0xa0) raw.push({ tick, ch, type: "raw", bytes: [st, d1, d2] });
+          }
+        }
+        pos = end;
+      }
+
+      const order = { sysex: 0, cc: 1, program: 2, pitch: 3, noteOff: 4, noteOn: 5 };
+      tempos.sort((a, b) => a.tick - b.tick);
+      raw.sort((a, b) => a.tick - b.tick || (order[a.type] ?? 9) - (order[b.type] ?? 9));
+
+      let ti = 0, us = tempos[0].usPerBeat, lastTick = 0, sec = 0;
+      const toSec = (tick) => {
+        while (ti + 1 < tempos.length && tempos[ti + 1].tick <= tick) {
+          const nt = tempos[++ti];
+          sec += ((nt.tick - lastTick) / division) * (us / 1e6);
+          lastTick = nt.tick;
+          us = nt.usPerBeat;
+        }
+        sec += ((tick - lastTick) / division) * (us / 1e6);
+        lastTick = tick;
+        return sec;
+      };
+
+      const chProg = new Array(16).fill(0);
+      const events = [];
+      const performersMap = new Map();
+
+      for (const ev of raw) {
+        const time = toSec(ev.tick);
+        if (ev.type === "program") chProg[ev.ch] = ev.program;
+        if (ev.type === "noteOn" && !performersMap.has(ev.ch)) {
+          performersMap.set(ev.ch, {
+            ch: ev.ch,
+            isDrum: ev.ch === 9,
+            program: chProg[ev.ch],
+            squash: 0,
+            el: null
+          });
+        }
+        events.push({ ...ev, time });
+      }
+
+      const duration = events.length ? events[events.length - 1].time + 0.8 : 0;
+      return { duration, events, performers: [...performersMap.values()] };
+    }
+
+    // ====== SPESSASYNTH INIT ======
+    const statusEl = document.getElementById("status");
+    const stage = document.getElementById("stage");
+    const emptyMsg = document.getElementById("emptyMsg");
+    const playBtn = document.getElementById("playBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const seekBar = document.getElementById("seekBar");
+    const timeLabel = document.getElementById("timeLabel");
+
+    let sfBuffer = null;
+    let ctx = null;
+    let synth = null;
+    let synthPromise = null;
+
+    async function preloadSoundFont() {
+      try {
+        const res = await fetch(SOUNDFONT_FILE);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        sfBuffer = await res.arrayBuffer();
+        statusEl.textContent = "SoundFont ready";
+      } catch (err) {
+        statusEl.textContent = `Missing ${SOUNDFONT_FILE}`;
+        console.error("Failed to fetch SoundFont:", err);
+      }
+    }
+    preloadSoundFont();
+
+    async function ensureSynth() {
+      if (synth) {
+        if (ctx.state === "suspended") await ctx.resume();
+        return synth;
+      }
+      if (synthPromise) return synthPromise;
+
+      synthPromise = (async () => {
+        statusEl.textContent = "Starting synth…";
+        if (!sfBuffer) {
+          const res = await fetch(SOUNDFONT_FILE);
+          if (!res.ok) throw new Error(`Could not load ${SOUNDFONT_FILE}`);
+          sfBuffer = await res.arrayBuffer();
+        }
+        ctx = new AudioContext();
+        await ctx.audioWorklet.addModule(WORKLET_FILE);
+        const s = new WorkletSynthesizer(ctx);
+        await s.soundBankManager.addSoundBank(sfBuffer.slice(0), "main");
+        await s.isReady;
+        s.connect(ctx.destination);
+        synth = s;
+        statusEl.textContent = "SoundFont ready";
+        return s;
+      })();
+
+      return synthPromise;
+    }
+
+    // ====== STAGE & PLAYBACK ======
+    let song = null;
+    let performers = [];
+    let isPlaying = false;
+    let offset = 0;
+    let playStartPerf = 0;
+    let eventIdx = 0;
+
+    const fmt = (s) => {
+      const t = Math.max(0, Math.floor(s));
+      return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+    };
+
+    function updatePerformerSprite(p, program) {
+      if (!p || !p.el) return;
+      p.program = program;
+      const info = spriteInfoFor(program, p.isDrum);
+      const img = p.el.querySelector("img");
+      const label = p.el.querySelector(".label");
+      if (img && img.dataset.src !== info.file) {
+        img.dataset.src = info.file;
+        img.src = info.file;
+        img.alt = info.name;
+      }
+      if (label) label.textContent = info.name;
+    }
+
+    function loadSong(parsed) {
+      stopPlayback();
+      song = parsed;
+      performers = [...parsed.performers].sort((a, b) => (a.isDrum ? -1 : b.isDrum ? 1 : a.ch - b.ch));
+
+      stage.querySelectorAll(".performer").forEach(el => el.remove());
+      emptyMsg.style.display = performers.length ? "none" : "grid";
+
+      const n = performers.length;
+      performers.forEach((p, i) => {
+        const t = n === 1 ? 0.5 : i / (n - 1);
+        const xPct = n === 1 ? 50 : 14 + t * 72;
+        const yPct = p.isDrum ? 65 : 68 + Math.sin(t * Math.PI) * 18;
+        const depthScale = 0.85 + ((yPct - 65) / 25) * 0.25;
+        const info = spriteInfoFor(p.program, p.isDrum);
+        const size = 120 * depthScale;
+
+        const el = document.createElement("div");
+        el.className = "performer";
+        el.style.left = `${xPct}%`;
+        el.style.top = `${yPct}%`;
+        el.style.zIndex = Math.round(yPct);
+
+        const box = document.createElement("div");
+        box.className = "sprite";
+        box.style.width = `${size}px`;
+        box.style.height = `${size}px`;
+
+        const img = document.createElement("img");
+        img.dataset.src = info.file;
+        img.src = info.file;
+        img.alt = info.name;
+        img.onerror = () => {
+          if (img.dataset.src !== DEFAULT_SPRITE) {
+            img.dataset.src = DEFAULT_SPRITE;
+            img.src = DEFAULT_SPRITE;
+          }
+        };
+        box.appendChild(img);
+
+        const shadow = document.createElement("div");
+        shadow.className = "shadow";
+        const label = document.createElement("div");
+        label.className = "label";
+        label.textContent = info.name;
+
+        el.append(box, shadow, label);
+        p.el = el;
+        stage.appendChild(el);
+      });
+
+      playBtn.disabled = false;
+      stopBtn.disabled = false;
+      seekBar.disabled = false;
+      seekBar.max = song.duration || 1;
+      seekBar.value = 0;
+      timeLabel.textContent = `0:00 / ${fmt(song.duration)}`;
+    }
+
+    function silenceSynth() {
+      if (!synth) return;
+      for (let ch = 0; ch < 16; ch++) {
+        synth.controllerChange(ch, 120, 0);
+        synth.controllerChange(ch, 123, 0);
+      }
+    }
+
+    function resetAndRestoreTo(targetSec) {
+      if (!synth || !song) return;
+      silenceSynth();
+      for (let ch = 0; ch < 16; ch++) {
+        synth.controllerChange(ch, 121, 0);
+        synth.programChange(ch, 0);
+      }
+      let idx = 0;
+      while (idx < song.events.length && song.events[idx].time < targetSec) {
+        const ev = song.events[idx++];
+        if (ev.type === "program") {
+          synth.programChange(ev.ch, ev.program);
+          updatePerformerSprite(performers.find(x => x.ch === ev.ch), ev.program);
+        } else if (ev.type === "cc") synth.controllerChange(ev.ch, ev.cc, ev.val);
+        else if (ev.type === "pitch") synth.sendMessage(new Uint8Array([0xe0 | ev.ch, ev.lsb, ev.msb]));
+        else if (ev.type === "sysex") synth.sendMessage(ev.bytes);
+      }
+      eventIdx = idx;
+    }
+
+    async function startPlayback() {
+      if (!song) return;
+      playBtn.disabled = true;
+      try {
+        await ensureSynth();
+      } catch (err) {
+        statusEl.textContent = "Synth error (check console)";
+        console.error(err);
+        playBtn.disabled = false;
+        return;
+      }
+      playBtn.disabled = false;
+
+      if (offset >= song.duration) offset = 0;
+      resetAndRestoreTo(offset);
+
+      isPlaying = true;
+      playBtn.textContent = "Pause";
+      playStartPerf = performance.now() - offset * 1000;
+    }
+
+    function pausePlayback() {
+      if (!isPlaying) return;
+      offset = (performance.now() - playStartPerf) / 1000;
+      isPlaying = false;
+      playBtn.textContent = "Play";
+      silenceSynth();
+    }
+
+    function stopPlayback() {
+      isPlaying = false;
+      offset = 0;
+      eventIdx = 0;
+      playBtn.textContent = "Play";
+      silenceSynth();
+      if (song) {
+        seekBar.value = 0;
+        timeLabel.textContent = `0:00 / ${fmt(song.duration)}`;
+      }
+    }
+
+    function dispatchEvent(ev) {
+      if (!synth) return;
+      if (ev.type === "noteOn") {
+        synth.noteOn(ev.ch, ev.note, ev.vel);
+        const p = performers.find(x => x.ch === ev.ch);
+        if (p) p.squash = Math.max(p.squash, 0.12 + (ev.vel / 127) * 0.24);
+      } else if (ev.type === "noteOff") {
+        synth.noteOff(ev.ch, ev.note);
+      } else if (ev.type === "program") {
+        synth.programChange(ev.ch, ev.program);
+        updatePerformerSprite(performers.find(x => x.ch === ev.ch), ev.program);
+      } else if (ev.type === "cc") {
+        synth.controllerChange(ev.ch, ev.cc, ev.val);
+      } else if (ev.type === "pitch") {
+        synth.sendMessage(new Uint8Array([0xe0 | ev.ch, ev.lsb, ev.msb]));
+      } else if (ev.type === "sysex") {
+        synth.sendMessage(ev.bytes);
+      } else if (ev.type === "raw") {
+        synth.sendMessage(new Uint8Array(ev.bytes));
+      }
+    }
+
+    let lastFrame = performance.now();
+    function tick(now) {
+      const dt = Math.min(0.05, (now - lastFrame) / 1000);
+      lastFrame = now;
+
+      if (isPlaying && song && synth) {
+        const songNow = (now - playStartPerf) / 1000;
+        seekBar.value = Math.min(song.duration, songNow);
+        timeLabel.textContent = `${fmt(songNow)} / ${fmt(song.duration)}`;
+
+        while (eventIdx < song.events.length && song.events[eventIdx].time <= songNow) {
+          dispatchEvent(song.events[eventIdx++]);
+        }
+        if (songNow >= song.duration) stopPlayback();
+      }
+
+      for (const p of performers) {
+        if (!p.el) continue;
+        p.squash *= Math.pow(0.0008, dt);
+        if (p.squash < 0.002) p.squash = 0;
+        const sprite = p.el.querySelector(".sprite");
+        const shadow = p.el.querySelector(".shadow");
+        sprite.style.transform = `scaleX(${1 + p.squash}) scaleY(${1 - p.squash * 0.72})`;
+        shadow.style.transform = `scaleX(${1 + p.squash * 0.7})`;
+      }
+
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+
+    playBtn.onclick = () => (isPlaying ? pausePlayback() : startPlayback());
+    stopBtn.onclick = stopPlayback;
+    seekBar.oninput = () => {
+      if (!song) return;
+      const was = isPlaying;
+      pausePlayback();
+      offset = Number(seekBar.value);
+      timeLabel.textContent = `${fmt(offset)} / ${fmt(song.duration)}`;
+      if (was) startPlayback();
+    };
+
+    document.getElementById("midiInput").onchange = async (e) => {
+      const f = e.target.files[0];
+      if (f) loadSong(parseMIDI(await f.arrayBuffer()));
+    };
+
+    const midiParam = new URLSearchParams(location.search).get("midi");
+    if (midiParam) {
+      fetch(midiParam)
+        .then(r => r.arrayBuffer())
+        .then(buf => loadSong(parseMIDI(buf)))
+        .catch(err => console.error("Failed to load ?midi=", err));
+    }
+  </script>
+</body>
+</html>
