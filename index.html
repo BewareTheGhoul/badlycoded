@@ -5,15 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>badlycoded</title>
 
-  <script type="importmap">
-    {
-      "imports": {
-        "spessasynth_lib": "https://cdn.jsdelivr.net/npm/spessasynth_lib@latest/dist/index.js",
-        "spessasynth_core": "https://cdn.jsdelivr.net/npm/spessasynth_core@latest/dist/index.js"
-      }
-    }
-  </script>
-
   <style>
     :root {
       --bg: #0b0c14;
@@ -163,11 +154,10 @@
   </div>
 
   <script type="module">
-    import { WorkletSynthesizer } from "spessasynth_lib";
-
     // ====== CONFIG ======
     const SOUNDFONT_FILE = "./microsoft_gm_3.sf2";
     const WORKLET_FILE   = "./spessasynth_processor.min.js";
+    const SPESSA_CDN_URL = "https://cdn.jsdelivr.net/npm/spessasynth_lib@latest/+esm";
 
     const DEFAULT_SPRITE = "./sprites/buggin.jpeg";
     const PROGRAM_SPRITES = {
@@ -335,22 +325,28 @@
     const timeLabel = document.getElementById("timeLabel");
 
     let sfBuffer = null;
+    let WorkletSynthesizer = null;
     let ctx = null;
     let synth = null;
     let synthPromise = null;
 
-    async function preloadSoundFont() {
+    async function preloadAssets() {
       try {
-        const res = await fetch(SOUNDFONT_FILE);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        sfBuffer = await res.arrayBuffer();
+        const [sfRes, mod] = await Promise.all([
+          fetch(SOUNDFONT_FILE),
+          import(SPESSA_CDN_URL)
+        ]);
+        if (!sfRes.ok) throw new Error(`SoundFont HTTP ${sfRes.status} (${SOUNDFONT_FILE})`);
+        sfBuffer = await sfRes.arrayBuffer();
+        WorkletSynthesizer = mod.WorkletSynthesizer || mod.default?.WorkletSynthesizer;
+        if (!WorkletSynthesizer) throw new Error("WorkletSynthesizer missing from SpessaSynth bundle");
         statusEl.textContent = "SoundFont ready";
       } catch (err) {
-        statusEl.textContent = `Missing ${SOUNDFONT_FILE}`;
-        console.error("Failed to fetch SoundFont:", err);
+        statusEl.textContent = `Error: ${err.message}`;
+        console.error(err);
       }
     }
-    preloadSoundFont();
+    preloadAssets();
 
     async function ensureSynth() {
       if (synth) {
@@ -361,11 +357,9 @@
 
       synthPromise = (async () => {
         statusEl.textContent = "Starting synth…";
-        if (!sfBuffer) {
-          const res = await fetch(SOUNDFONT_FILE);
-          if (!res.ok) throw new Error(`Could not load ${SOUNDFONT_FILE}`);
-          sfBuffer = await res.arrayBuffer();
-        }
+        if (!sfBuffer || !WorkletSynthesizer) await preloadAssets();
+        if (!sfBuffer || !WorkletSynthesizer) throw new Error("Assets not loaded");
+
         ctx = new AudioContext();
         await ctx.audioWorklet.addModule(WORKLET_FILE);
         const s = new WorkletSynthesizer(ctx);
@@ -500,8 +494,9 @@
       try {
         await ensureSynth();
       } catch (err) {
-        statusEl.textContent = "Synth error (check console)";
+        statusEl.textContent = `Error: ${err.message}`;
         console.error(err);
+        synthPromise = null;
         playBtn.disabled = false;
         return;
       }
